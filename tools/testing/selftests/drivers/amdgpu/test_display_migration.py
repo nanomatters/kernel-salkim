@@ -120,6 +120,7 @@ struct amdgpu_device { struct { bool freesync_module; struct { int ctx; } *dc; }
 #define parse_edid_displayid_vrr(c, e) ((void)(c), (void)(e))
 #define dm_get_adaptive_sync_support_type(l) ((l)->type)
 static unsigned mccs_reads, mccs_writes;
+static bool monitor_freesync_enabled = true;
 #define dm_helpers_read_mccs_caps(...) (mccs_reads++)
 #define dm_helpers_mccs_vcp_set(...) (mccs_writes++)
 #define drm_connector_set_vrr_capable_property(...) ((void)0)
@@ -148,7 +149,7 @@ static void check(int signal, bool pcon, bool hf, unsigned minimum, unsigned max
     c.dc_sink = &sink;
     c.dc_link = &link;
     sink.ctx = &context;
-    sink.mccs_caps.freesync_supported = vcp;
+    sink.mccs_caps.freesync_supported = vcp && monitor_freesync_enabled;
     mccs_reads = mccs_writes = 0;
     amdgpu_dm_update_freesync_caps(&c.base, &edid, do_mccs);
     assert(state.freesync_capable == supported);
@@ -164,8 +165,16 @@ static void check(int signal, bool pcon, bool hf, unsigned minimum, unsigned max
             assert(c.base.display_info.monitor_range.max_vfreq == 120);
         }
     }
-    if (pcon && supported)
+    if (!pcon && amd && supported) {
+        assert(c.min_vfreq == 48 && c.max_vfreq == 144);
+        assert(!c.vrr_max_from_mode && c.vsdb_info.amd_vsdb_version);
+        assert(mccs_reads == do_mccs && mccs_writes == (do_mccs && vcp));
+    }
+    if (pcon && supported) {
         assert(c.pack_sdp_v1_3);
+        if (!selected_hf)
+            assert(c.min_vfreq == 48 && c.max_vfreq == 144);
+    }
     amdgpu_dm_update_freesync_caps(&c.base, NULL, do_mccs);
     assert(!state.freesync_capable && !c.vrr_max_from_mode && !c.pack_sdp_v1_3);
     assert(!c.min_vfreq && !c.max_vfreq && !c.vsdb_info.amd_vsdb_version);
@@ -173,6 +182,10 @@ static void check(int signal, bool pcon, bool hf, unsigned minimum, unsigned max
 int main(void)
 {
     for (unsigned mccs = 0; mccs < 2; mccs++) {
+        check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 120, true, false, mccs, true);
+        check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 0, true, false, mccs, true);
+        check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 55, true, false, mccs, true);
+        check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 120, true, true, mccs, true);
         check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 120, false, false, mccs, true);
         check(SIGNAL_TYPE_HDMI_FRL, false, true, 48, 0, false, false, mccs, true);
         check(SIGNAL_TYPE_DISPLAY_PORT, true, true, 48, 120, false, false, mccs, true);
@@ -186,6 +199,9 @@ int main(void)
         check(SIGNAL_TYPE_HDMI_TYPE_A, false, false, 0, 0, true, true, mccs, true);
         check(SIGNAL_TYPE_HDMI_TYPE_A, false, true, 48, 55, false, false, mccs, false);
     }
+    monitor_freesync_enabled = false;
+    check(SIGNAL_TYPE_HDMI_TYPE_A, false, false, 0, 0, true, true, true, false);
+    check(SIGNAL_TYPE_HDMI_TYPE_A, false, false, 0, 0, true, true, false, true);
     return 0;
 }
 '''
