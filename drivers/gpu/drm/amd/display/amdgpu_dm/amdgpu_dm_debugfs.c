@@ -4302,6 +4302,7 @@ static int trigger_hpd_mst_set(void *data, u64 val)
 					DRM_ERROR("DM_MST: Failed to set the device into MST mode!");
 			}
 		}
+		drm_connector_list_iter_end(&iter);
 	} else if (val == 0) {
 		drm_connector_list_iter_begin(dev, &iter);
 		drm_for_each_connector_iter(connector, &iter) {
@@ -4322,6 +4323,7 @@ static int trigger_hpd_mst_set(void *data, u64 val)
 			memset(link->mst_stream_alloc_table.stream_allocations, 0,
 					sizeof(link->mst_stream_alloc_table.stream_allocations));
 		}
+		drm_connector_list_iter_end(&iter);
 	} else {
 		return 0;
 	}
