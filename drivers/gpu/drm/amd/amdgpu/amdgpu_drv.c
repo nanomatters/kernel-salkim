@@ -33,7 +33,6 @@
 #include <drm/drm_vblank.h>
 
 #include <linux/cc_platform.h>
-#include <linux/compat.h>
 #include <linux/dynamic_debug.h>
 #include <linux/module.h>
 #include <linux/mmu_notifier.h>
@@ -3044,6 +3043,28 @@ static int amdgpu_drm_release(struct inode *inode, struct file *filp)
 	return drm_release(inode, filp);
 }
 
+long amdgpu_drm_ioctl(struct file *filp,
+		      unsigned int cmd, unsigned long arg)
+{
+	struct drm_file *file_priv = filp->private_data;
+	struct drm_device *dev;
+	long ret;
+
+	dev = file_priv->minor->dev;
+	ret = pm_runtime_get_sync(dev->dev);
+	if (ret < 0)
+		goto out;
+
+	if (cmd == AMDGPU_SALKIM_IOCTL)
+		ret = amdgpu_salkim_dispatch(filp, arg);
+	else
+		ret = drm_ioctl(filp, cmd, arg);
+
+out:
+	pm_runtime_put_autosuspend(dev->dev);
+	return ret;
+}
+
 static const struct dev_pm_ops amdgpu_pm_ops = {
 	.prepare = pm_sleep_ptr(amdgpu_pmops_prepare),
 	.complete = pm_sleep_ptr(amdgpu_pmops_complete),
@@ -3070,26 +3091,6 @@ static int amdgpu_flush(struct file *f, fl_owner_t id)
 
 	return timeout >= 0 ? 0 : timeout;
 }
-
-static long amdgpu_drm_ioctl(struct file *filp, unsigned int cmd,
-			     unsigned long arg)
-{
-	if (cmd == AMDGPU_SALKIM_IOCTL)
-		return amdgpu_salkim_dispatch(filp, arg);
-
-	return drm_ioctl(filp, cmd, arg);
-}
-
-#ifdef CONFIG_COMPAT
-static long amdgpu_kms_compat_ioctl(struct file *filp, unsigned int cmd,
-				    unsigned long arg)
-{
-	if (cmd == AMDGPU_SALKIM_IOCTL)
-		return amdgpu_salkim_dispatch(filp, (unsigned long)compat_ptr(arg));
-
-	return drm_compat_ioctl(filp, cmd, arg);
-}
-#endif
 
 static const struct file_operations amdgpu_driver_kms_fops = {
 	.owner = THIS_MODULE,
