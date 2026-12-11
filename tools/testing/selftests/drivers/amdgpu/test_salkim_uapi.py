@@ -58,7 +58,7 @@ class SalkimUapiTests(unittest.TestCase):
 
     def test_compat_command_routing(self):
         source = (AMD / 'amdgpu_drv.c').read_text()
-        actual = function(source, 'amdgpu_drm_ioctl') + '\n' + function(source, 'amdgpu_kms_compat_ioctl')
+        actual = function(source, 'amdgpu_drm_ioctl') + '\n' + function((AMD / 'amdgpu_ioc32.c').read_text(), 'amdgpu_kms_compat_ioctl')
         with tempfile.TemporaryDirectory(prefix='salkim-compat-') as temporary:
             path = pathlib.Path(temporary)
             (path / 'test.c').write_text(COMPAT.replace('ACTUAL_SOURCE', actual))
@@ -70,13 +70,13 @@ class SalkimUapiTests(unittest.TestCase):
         source = (AMD / 'amdgpu_drv.c').read_text()
         actual = function(source, 'amdgpu_drm_ioctl')
         self.assertRegex(actual, r'if \(cmd == AMDGPU_SALKIM_IOCTL\)\s*'
-                         r'return amdgpu_salkim_dispatch\(filp, arg\);\s*'
-                         r'return drm_ioctl\(filp, cmd, arg\);')
-        self.assertNotIn('pm_runtime_', actual)
-        self.assertNotIn('PM_RUNTIME_', actual)
-        compat = function(source, 'amdgpu_kms_compat_ioctl')
+                         r'ret = amdgpu_salkim_dispatch\(filp, arg\);\s*else\s*'
+                         r'ret = drm_ioctl\(filp, cmd, arg\);')
+        self.assertLess(actual.index('pm_runtime_get_sync'), actual.index('amdgpu_salkim_dispatch'))
+        self.assertGreater(actual.index('pm_runtime_put_autosuspend'), actual.index('amdgpu_salkim_dispatch'))
+        compat = function((AMD / 'amdgpu_ioc32.c').read_text(), 'amdgpu_kms_compat_ioctl')
         self.assertRegex(compat, r'if \(cmd == AMDGPU_SALKIM_IOCTL\)\s*'
-                         r'return amdgpu_salkim_dispatch\(filp, \(unsigned long\)compat_ptr\(arg\)\);')
+                         r'return amdgpu_drm_ioctl\(filp, cmd, \(unsigned long\)compat_ptr\(arg\)\);')
         standard = (ROOT / 'include/uapi/drm/amdgpu_drm.h').read_text()
         for name in ('AMDGPU_INFO_GEM_VA_BATCH', 'DRM_AMDGPU_GEM_VA_BATCH',
                      'AMDGPU_IDS_FLAGS_VM_UNMAP_EXPLICIT_SYNC', 'AMDGPU_VM_UNMAP_EXPLICIT_SYNC',
@@ -114,7 +114,14 @@ COMPAT = r'''
 #define DRM_IOCTL_NR(cmd) _IOC_NR(cmd)
 #define DRM_IOCTL_TYPE(cmd) _IOC_TYPE(cmd)
 #define compat_ptr(arg) ((void *)(uintptr_t)(uint32_t)(arg))
-struct file { int unused; };
+struct drm_device { void *dev; };
+struct drm_minor { struct drm_device *dev; };
+struct drm_file { struct drm_minor *minor; };
+struct file { struct drm_file *private_data; };
+static int wake_result;
+static unsigned wakeups, releases;
+static int pm_runtime_get_sync(void *dev) { ++wakeups; return wake_result; }
+static void pm_runtime_put_autosuspend(void *dev) { ++releases; }
 static unsigned private_calls, compat_calls, native_calls;
 static unsigned long private_arg;
 static long amdgpu_salkim_dispatch(struct file *filp, unsigned long arg)
@@ -126,7 +133,10 @@ static long drm_ioctl(struct file *filp, unsigned cmd, unsigned long arg)
 ACTUAL_SOURCE
 int main(void)
 {
-    struct file filp = {0};
+    struct drm_device dev = {0};
+    struct drm_minor minor = {&dev};
+    struct drm_file priv = {&minor};
+    struct file filp = {&priv};
     assert(amdgpu_kms_compat_ioctl(&filp, AMDGPU_SALKIM_IOCTL, 0xfeedface00001234UL) == 101);
     assert(private_arg == 0x1234 && private_calls == 1 && !compat_calls && !native_calls);
     assert(amdgpu_drm_ioctl(&filp, AMDGPU_SALKIM_IOCTL, 0x1234567800001234UL) == 101);
@@ -137,12 +147,17 @@ int main(void)
         assert(amdgpu_drm_ioctl(&filp, _IO('S', nr), 0) == -ENOTTY);
         assert(amdgpu_drm_ioctl(&filp, _IOWR('S', nr, uint32_t), 0) == -ENOTTY);
     }
-    assert(private_calls == 2 && compat_calls == 512 && native_calls == 512);
+    assert(private_calls == 2 && compat_calls == 0 && native_calls == 512);
     assert(amdgpu_kms_compat_ioctl(&filp, _IO('d', 0), 0) == 102);
-    assert(amdgpu_kms_compat_ioctl(&filp, _IO('d', DRM_COMMAND_BASE), 0) == 102);
+    assert(amdgpu_kms_compat_ioctl(&filp, _IO('d', DRM_COMMAND_BASE), 0) == 103);
     assert(amdgpu_drm_ioctl(&filp, _IO('d', 0), 0) == 103);
     assert(amdgpu_drm_ioctl(&filp, _IO('d', DRM_COMMAND_BASE), 0) == 103);
-    assert(private_calls == 2 && compat_calls == 514 && native_calls == 514);
+    assert(private_calls == 2 && compat_calls == 1 && native_calls == 515);
+    assert(wakeups == 517 && releases == 517);
+    wake_result = -EIO;
+    assert(amdgpu_drm_ioctl(&filp, AMDGPU_SALKIM_IOCTL, 0) == -EIO);
+    assert(amdgpu_kms_compat_ioctl(&filp, _IO('d', DRM_COMMAND_BASE), 0) == -EIO);
+    assert(wakeups == 519 && releases == 519 && private_calls == 2 && native_calls == 515);
     return 0;
 }
 '''
