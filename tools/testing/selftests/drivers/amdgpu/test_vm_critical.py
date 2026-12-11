@@ -29,6 +29,7 @@ class VmCriticalTests(unittest.TestCase):
             function(internal, 'amdgpu_vm_end_critical'),
             function(pt, 'amdgpu_vm_pt_free'),
             function(pt, 'amdgpu_vm_pt_alloc'),
+            function(vm, 'amdgpu_vm_commit_update'),
             function(vm, 'amdgpu_vm_update_begin'),
             function(vm, 'amdgpu_vm_update_end'),
             function(vm, 'amdgpu_vm_update_range'),
@@ -74,27 +75,28 @@ struct amdgpu_device {
     unsigned version;
 };
 struct amdgpu_sync { unsigned unused; };
-struct amdgpu_vm_tlb_seq_struct { unsigned unused; };
+struct dma_fence_chain { unsigned unused; };
 struct amdgpu_vm_update_params {
     struct amdgpu_device *adev;
     struct amdgpu_vm *vm;
     bool immediate, unlocked, needs_flush, override_pte;
     unsigned saved_flags;
+    uint64_t k_job_id;
     struct list_head tlb_flush_waitlist;
 };
 struct amdgpu_vm_update_funcs {
-    int (*prepare)(struct amdgpu_vm_update_params *, struct amdgpu_sync *, uint64_t);
+    int (*prepare)(struct amdgpu_vm_update_params *, struct amdgpu_sync *);
     int (*commit)(struct amdgpu_vm_update_params *, struct dma_fence **);
 };
 struct amdgpu_vm {
-    bool evicting, eviction_lock, is_npa;
+    bool evicting, eviction_lock, is_npa, use_cpu_for_update;
     struct amdgpu_vm_bo_base root;
     struct dma_fence *last_unlocked;
     const struct amdgpu_vm_update_funcs *update_funcs;
 };
 struct amdgpu_vm_update_batch {
     struct amdgpu_vm_update_params params;
-    struct amdgpu_vm_tlb_seq_struct *tlb_cb;
+    struct dma_fence_chain *chain;
     int idx;
 };
 struct amdgpu_vm_pt_cursor {
@@ -125,11 +127,13 @@ static bool drm_dev_enter(struct amdgpu_device *adev, int *idx)
 static void drm_dev_exit(int idx) { assert(idx == 7 && live_device); live_device--; }
 static void *allocate(size_t size)
 { if (allocation_fail) return NULL; allocations++; return calloc(1, size); }
-#define kmalloc_obj(value) allocate(sizeof(value))
+#define dma_fence_chain_alloc() allocate(sizeof(struct dma_fence_chain))
+#define dma_fence_chain_free kfree
 static void kfree(void *p) { if (p) { assert(allocations); allocations--; free(p); } }
 #define INIT_LIST_HEAD(p) ((p)->linked = false)
 static void list_del(struct list_head *p) { assert(p->linked); p->linked = false; }
 static bool dma_fence_is_signaled(struct dma_fence *f) { return !f || f->signaled; }
+static struct dma_fence *dma_fence_get(struct dma_fence *f) { if (f) f->refs++; return f; }
 static struct dma_fence *dma_fence_get_stub(void) { stub.refs++; return &stub; }
 static void dma_fence_put(struct dma_fence *f) { if (f) { assert(f->refs); f->refs--; } }
 static void amdgpu_bo_fence(struct amdgpu_bo *bo, struct dma_fence *f, bool shared)
@@ -169,13 +173,13 @@ static void amdgpu_vm_bo_base_init(struct amdgpu_vm_bo_base *entry, struct amdgp
 static int amdgpu_vm_pt_clear(struct amdgpu_device *adev, struct amdgpu_vm *vm,
                               struct amdgpu_bo_vm *pt, bool immediate)
 { assert(vm->eviction_lock && (gfp_flags & 1) && pt->bo.vm_bo); clear_calls++; return clear_error; }
-static int prepare(struct amdgpu_vm_update_params *p, struct amdgpu_sync *sync, uint64_t id)
-{ assert(p->vm->eviction_lock && (gfp_flags & 1) && id == 1); prepares++; return prepare_error; }
+static int prepare(struct amdgpu_vm_update_params *p, struct amdgpu_sync *sync)
+{ assert(p->vm->eviction_lock && (gfp_flags & 1) && p->k_job_id == AMDGPU_KERNEL_JOB_ID_VM_UPDATE_RANGE); prepares++; return prepare_error; }
 static int commit(struct amdgpu_vm_update_params *p, struct dma_fence **fence)
-{ assert(p->vm->eviction_lock && (gfp_flags & 1)); commits++; return commit_error; }
-static void amdgpu_vm_tlb_flush(struct amdgpu_vm_update_params *p, struct dma_fence *f,
-                                struct amdgpu_vm_tlb_seq_struct *cb)
-{ assert(cb && p->vm->eviction_lock && (gfp_flags & 1)); tlb_flushes++; kfree(cb); }
+{ assert(p->vm->eviction_lock && (gfp_flags & 1)); commits++; if (!commit_error && fence) *fence = dma_fence_get_stub(); return commit_error; }
+static void amdgpu_vm_tlb_flush(struct amdgpu_vm_update_params *p, struct dma_fence_chain *cb,
+                                struct dma_fence *f)
+{ assert(f == &stub && cb && p->vm->eviction_lock && (gfp_flags & 1)); tlb_flushes++; kfree(cb); }
 static void amdgpu_vm_pt_free_list(struct amdgpu_device *adev, struct amdgpu_vm_update_params *p)
 { assert(p->vm->eviction_lock && (gfp_flags & 1)); free_lists++; }
 static int amdgpu_vm_update_pages(struct amdgpu_vm_update_params *p, uint64_t start,
