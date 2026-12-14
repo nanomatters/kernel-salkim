@@ -46,11 +46,12 @@ class PmKfdUpstreamTests(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=30)
 
     def test_umd_profile_recovery(self):
-        source = self.function('pm/amdgpu_dpm.c', 'amdgpu_dpm_reapply_umd_profile')
+        source = self.function('pm/amdgpu_dpm.c', 'amdgpu_dpm_reapply_performance_level')
         source = '\n'.join(self.function('pm/swsmu/amdgpu_smu.c', name) for name in
-                           ('smu_enter_umd_pstate', 'smu_reapply_power_state_dynamic',
+                           ('smu_enter_umd_pstate', 'smu_adjust_power_state_dynamic',
+                            'smu_reapply_power_state_dynamic',
                             'smu_reapply_performance_level')) + '\n' + source
-        self.run_program(PM_COMMON + source + UMD_MAIN)
+        self.run_program(PM_COMMON + FORCED_COMMON + source + UMD_MAIN)
 
     def test_debug_exit_order(self):
         body = self.function('amdkfd/kfd_process.c', 'kfd_process_notifier_release_internal')
@@ -74,6 +75,11 @@ class PmKfdUpstreamTests(unittest.TestCase):
         body += '\n' + '\n'.join(self.function('amdgpu/amdgpu_object.c', name) for name in
                                   ('amdgpu_bo_get_xcp', 'amdgpu_bo_pin', 'amdgpu_bo_unpin'))
         self.run_program(ACCOUNT_COMMON + PIN_COMMON + body + PIN_MAIN)
+
+    def test_forced_level_reset(self):
+        body = '\n'.join(self.function('pm/swsmu/amdgpu_smu.c', name) for name in
+                         ('smu_adjust_power_state_dynamic', 'smu_handle_task'))
+        self.run_program(PM_COMMON + FORCED_COMMON + body + FORCED_MAIN)
 
 
 PM_COMMON = r'''
@@ -105,7 +111,6 @@ struct amdgpu_device {
         void *stable_pstate_ctx;
     } pm;
     void *dev;
-    bool recovery;
 };
 struct smu_dpm_context {
     enum amd_dpm_forced_level dpm_level, saved_dpm_level;
@@ -186,16 +191,26 @@ int main(void)
     for (int level = AMD_DPM_FORCED_LEVEL_AUTO; level <= AMD_DPM_FORCED_LEVEL_PERF_DETERMINISM; level++) {
         clear_results();
         smu.smu_dpm.dpm_level = level;
-        assert(!amdgpu_dpm_reapply_umd_profile(&adev));
+        assert(!amdgpu_dpm_reapply_performance_level(&adev));
         bool profile = level >= AMD_DPM_FORCED_LEVEL_PROFILE_STANDARD &&
                        level <= AMD_DPM_FORCED_LEVEL_PROFILE_PEAK;
-        assert(forced == profile && clocks == profile && stable_on == profile);
+        bool restore = level != AMD_DPM_FORCED_LEVEL_AUTO;
+        bool reload_workload = restore && level != AMD_DPM_FORCED_LEVEL_MANUAL &&
+                               level != AMD_DPM_FORCED_LEVEL_PERF_DETERMINISM;
+        assert(forced == restore && rules == restore);
+        assert(clocks == profile && stable_on == profile);
         assert(disabled == (profile ? 3u : 0u));
-        assert(workload == profile && !fallbacks && !stable_off);
+        assert(workload == reload_workload && !fallbacks && !stable_off);
         assert(smu.smu_dpm.dpm_level == level);
         assert(smu.smu_dpm.saved_dpm_level == AMD_DPM_FORCED_LEVEL_HIGH);
         assert(!adev.pm.mutex.held && !adev.pm.stable_pstate_ctx_lock.held);
     }
+    clear_results();
+    force_error = -EIO;
+    smu.smu_dpm.dpm_level = AMD_DPM_FORCED_LEVEL_HIGH;
+    assert(!amdgpu_dpm_reapply_performance_level(&adev));
+    assert(forced == 1 && !fallbacks && !stable_off);
+    assert(smu.smu_dpm.dpm_level == AMD_DPM_FORCED_LEVEL_HIGH);
     for (int failure = 0; failure < 5; failure++) {
         clear_results();
         smu.smu_dpm.dpm_level = AMD_DPM_FORCED_LEVEL_PROFILE_PEAK;
@@ -205,7 +220,7 @@ int main(void)
         if (failure == 2) rule_error = -EIO;
         if (failure == 3) force_error = -EIO;
         if (failure == 4) workload_error = -EIO;
-        assert(!amdgpu_dpm_reapply_umd_profile(&adev));
+        assert(!amdgpu_dpm_reapply_performance_level(&adev));
         assert(fallbacks == 1 && stable_off == 1);
         assert(smu.smu_dpm.dpm_level == AMD_DPM_FORCED_LEVEL_AUTO);
         assert(!adev.pm.stable_pstate_ctx);
@@ -215,20 +230,20 @@ int main(void)
     smu.smu_dpm.dpm_level = AMD_DPM_FORCED_LEVEL_PROFILE_PEAK;
     adev.pm.stable_pstate_ctx = &smu;
     force_error = fallback_error = -EIO;
-    assert(!amdgpu_dpm_reapply_umd_profile(&adev));
+    assert(!amdgpu_dpm_reapply_performance_level(&adev));
     assert(adev.pm.stable_pstate_ctx == &smu);
     assert(smu.smu_dpm.dpm_level == AMD_DPM_FORCED_LEVEL_PROFILE_PEAK);
     clear_results();
     adev.pm.dpm.thermal_active = true;
-    assert(!amdgpu_dpm_reapply_umd_profile(&adev));
+    assert(!amdgpu_dpm_reapply_performance_level(&adev));
     assert(!forced && !clocks && !disabled);
     adev.pm.dpm.thermal_active = false;
     funcs.get_performance_level = NULL;
     adev.pm.dpm.forced_level = AMD_DPM_FORCED_LEVEL_PROFILE_PEAK;
-    assert(!amdgpu_dpm_reapply_umd_profile(&adev) && forced == 1);
+    assert(!amdgpu_dpm_reapply_performance_level(&adev) && forced == 1);
     clear_results();
     funcs.reapply_performance_level = NULL;
-    assert(!amdgpu_dpm_reapply_umd_profile(&adev) && !forced);
+    assert(!amdgpu_dpm_reapply_performance_level(&adev) && !forced);
     return 0;
 }
 '''
@@ -579,6 +594,59 @@ int main(void)
     assert(adev.kfd.vram_used[0] == 64 * MiB);
     assert(!kfd_mem_limit.mem_limit_lock);
     amdgpu_bo_unpin(&bo[0]);
+    return 0;
+}
+"""
+
+
+
+FORCED_COMMON = r"""
+enum amd_pp_task { AMD_PP_TASK_DISPLAY_CONFIG_CHANGE, AMD_PP_TASK_COMPLETE_INIT,
+                   AMD_PP_TASK_READJUST_POWER_STATE };
+static int smu_display_config_changed(struct smu_context *s) { return 0; }
+static int smu_notify_smc_display_config(struct smu_context *s) { return 0; }
+static int smu_pre_display_config_changed(struct smu_context *s) { return 0; }
+"""
+FORCED_MAIN = r"""
+int main(void)
+{
+    struct amdgpu_device adev = {0};
+    struct smu_context smu = { .adev = &adev, .pm_enabled = true };
+    adev.pm.dpm_enabled = true;
+    for (int level = AMD_DPM_FORCED_LEVEL_AUTO; level <= AMD_DPM_FORCED_LEVEL_PERF_DETERMINISM; level++) {
+        for (int task = AMD_PP_TASK_DISPLAY_CONFIG_CHANGE; task <= AMD_PP_TASK_READJUST_POWER_STATE; task++) {
+            clear_results();
+            smu.smu_dpm.dpm_level = level;
+            assert(!smu_handle_task(&smu, level, task));
+            assert(!forced && rules == 1);
+            assert(!clocks && !stable_on && !stable_off && !disabled && !fallbacks);
+            assert(smu.smu_dpm.dpm_level == level);
+        }
+    }
+
+    clear_results();
+    smu.smu_dpm.dpm_level = AMD_DPM_FORCED_LEVEL_HIGH;
+    rule_error = -EIO;
+    assert(smu_handle_task(&smu, AMD_DPM_FORCED_LEVEL_HIGH, AMD_PP_TASK_COMPLETE_INIT) == -EIO);
+    assert(!forced && !workload);
+
+    clear_results();
+    workload_error = -EIO;
+    assert(!smu_handle_task(&smu, AMD_DPM_FORCED_LEVEL_HIGH, AMD_PP_TASK_COMPLETE_INIT));
+    assert(!forced && workload == 1);
+
+    clear_results();
+    force_error = -EIO;
+    assert(smu_handle_task(&smu, AMD_DPM_FORCED_LEVEL_LOW, AMD_PP_TASK_COMPLETE_INIT) == -EIO);
+    assert(forced == 1 && !workload && smu.smu_dpm.dpm_level == AMD_DPM_FORCED_LEVEL_HIGH);
+    clear_results();
+    smu.smu_dpm.dpm_level = AMD_DPM_FORCED_LEVEL_AUTO;
+    assert(!smu_handle_task(&smu, AMD_DPM_FORCED_LEVEL_HIGH, AMD_PP_TASK_READJUST_POWER_STATE));
+    assert(forced == 1 && smu.smu_dpm.dpm_level == AMD_DPM_FORCED_LEVEL_HIGH);
+    clear_results();
+    smu.pm_enabled = false;
+    assert(smu_handle_task(&smu, AMD_DPM_FORCED_LEVEL_HIGH, AMD_PP_TASK_COMPLETE_INIT) == -EOPNOTSUPP);
+    assert(!forced);
     return 0;
 }
 """
