@@ -1024,6 +1024,68 @@ static void dm_test_ism_force_full_power(struct kunit *test)
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
 
+/**
+ * dm_test_ism_begin_reset - begin_reset forces every CRTC's ISM into FULL_POWER_BUSY
+ * @test: KUnit test context
+ *
+ * BEGIN_UPDATE from FULL_POWER_RUNNING transitions to FULL_POWER_BUSY, so ISM
+ * can return to its previous state once end_reset runs after reset completes.
+ */
+static void dm_test_ism_begin_reset(struct kunit *test)
+{
+	struct amdgpu_device *adev;
+	struct amdgpu_crtc *acrtc = alloc_test_acrtc(test, &adev);
+	struct dm_crtc_state *dm_state;
+	struct amdgpu_dm_ism_config config = { 0 };
+
+	dm_state = kunit_kzalloc(test, sizeof(*dm_state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dm_state);
+
+	amdgpu_dm_ism_init(&acrtc->ism, &config);
+	acrtc->base.state = &dm_state->base;
+	register_test_acrtc(adev, acrtc);
+
+	guard(mutex)(&adev->dm.dc_lock);
+	amdgpu_dm_ism_begin_reset(&adev->dm);
+
+	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+			(int)DM_ISM_STATE_FULL_POWER_BUSY);
+
+	amdgpu_dm_ism_flush(&acrtc->ism);
+}
+
+/**
+ * dm_test_ism_end_reset - end_reset returns every CRTC's ISM to its pre-reset state
+ * @test: KUnit test context
+ *
+ * END_UPDATE from FULL_POWER_BUSY transitions back to FULL_POWER_RUNNING.
+ * begin_reset and end_reset must be paired under the same dc_lock, so this
+ * test calls begin_reset first to reach FULL_POWER_BUSY, same as production.
+ */
+static void dm_test_ism_end_reset(struct kunit *test)
+{
+	struct amdgpu_device *adev;
+	struct amdgpu_crtc *acrtc = alloc_test_acrtc(test, &adev);
+	struct dm_crtc_state *dm_state;
+	struct amdgpu_dm_ism_config config = { 0 };
+
+	dm_state = kunit_kzalloc(test, sizeof(*dm_state), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, dm_state);
+
+	amdgpu_dm_ism_init(&acrtc->ism, &config);
+	acrtc->base.state = &dm_state->base;
+	register_test_acrtc(adev, acrtc);
+
+	guard(mutex)(&adev->dm.dc_lock);
+	amdgpu_dm_ism_begin_reset(&adev->dm);
+	amdgpu_dm_ism_end_reset(&adev->dm);
+
+	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+
+	amdgpu_dm_ism_flush(&acrtc->ism);
+}
+
 /* ===== Tests for amdgpu_dm_ism_disable / amdgpu_dm_ism_enable ===== */
 
 /**
@@ -1714,6 +1776,8 @@ static struct kunit_case dm_ism_test_cases[] = {
 	KUNIT_CASE(dm_test_ism_commit_event_invalid_event),
 	/* amdgpu_dm_ism_force_full_power */
 	KUNIT_CASE(dm_test_ism_force_full_power),
+	KUNIT_CASE(dm_test_ism_begin_reset),
+	KUNIT_CASE(dm_test_ism_end_reset),
 	/* amdgpu_dm_ism_disable / amdgpu_dm_ism_enable */
 	KUNIT_CASE(dm_test_ism_disable_enable_cycle),
 	/* dm_ism_dispatch_power_state (via commit_event) */

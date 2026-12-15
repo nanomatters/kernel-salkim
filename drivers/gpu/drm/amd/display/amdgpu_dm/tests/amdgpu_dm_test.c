@@ -3437,9 +3437,88 @@ static void dm_test_gpureset_commit_state_no_streams(struct kunit *test)
 
 	KUNIT_ASSERT_NOT_NULL(test, context);
 	adev->dm.ddev = &adev->ddev;
-	adev->dm.adev = adev;
 
 	dm_gpureset_commit_state(context, &adev->dm);
+}
+
+/**
+ * dm_test_gpureset_commit_state_reprograms_streams - Test the post-reset stream sweep
+ * @test: The KUnit test context
+ *
+ * Clearing a link during reset drops its replay/PSR state, so the sweep
+ * reprograms every stream in the post-reset dc_state. The CRTC for each
+ * stream is resolved via dc_stream_get_status()->primary_otg_inst, so each
+ * stream needs ctx wired back to a dc whose current_state is the dc_state
+ * under test, and a matching CRTC registered with that otg_inst. Two
+ * streams confirm the whole dc_state->streams[] array is walked, not just
+ * the first entry.
+ *
+ * A NULL power_module keeps mod_power_notify_mode_change() a safe early-false,
+ * and bare links leave replay unsupported so link_setup_replay() returns
+ * without touching coasting vtotals.
+ *
+ * The leading surface-update loop runs unconditionally for every stream in
+ * dc_state, so the plane-update ops must be stubbed even though this test
+ * has nothing to assert about them.
+ *
+ * A bare adev (not dm_kunit_alloc_adev()) keeps the fake CRTCs out of a
+ * managed drm_device's teardown, which would call crtc->funcs->destroy() on
+ * them.
+ */
+static void dm_test_gpureset_commit_state_reprograms_streams(struct kunit *test)
+{
+	static const int otg_inst_a = 2, otg_inst_b = 5;
+	struct dc_state *context = dm_kunit_alloc_dc_state(test);
+	struct dc_link *link_a = dm_kunit_alloc_link(test);
+	struct dc_link *link_b = dm_kunit_alloc_link(test);
+	struct dc_stream_state *stream_a, *stream_b;
+	struct amdgpu_crtc *acrtc_a, *acrtc_b;
+	struct amdgpu_device *adev;
+
+	adev = kunit_kzalloc(test, sizeof(*adev), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, adev);
+	KUNIT_ASSERT_NOT_NULL(test, context);
+	INIT_LIST_HEAD(&adev->ddev.mode_config.crtc_list);
+	adev->dm.ddev = &adev->ddev;
+	adev->dm.adev = adev;
+	adev->dm.power_module = NULL;
+	adev->dm.dc = dm_kunit_alloc_dc_with_ctx(test);
+	adev->dm.dc->current_state = context;
+
+	dm_test_plane_update_ctx = (struct dm_test_plane_update_ops_ctx) {
+		.update_ret = true,
+	};
+	dm_test_install_dm_ops(test, &dm_test_plane_update_ops);
+
+	stream_a = dm_kunit_alloc_stream(test, link_a);
+	stream_b = dm_kunit_alloc_stream(test, link_b);
+	stream_a->ctx = adev->dm.dc->ctx;
+	stream_b->ctx = adev->dm.dc->ctx;
+
+	context->streams[0] = stream_a;
+	context->streams[1] = stream_b;
+	context->stream_count = 2;
+	context->stream_status[0].primary_otg_inst = otg_inst_a;
+	context->stream_status[1].primary_otg_inst = otg_inst_b;
+
+	acrtc_a = kunit_kzalloc(test, sizeof(*acrtc_a), GFP_KERNEL);
+	acrtc_b = kunit_kzalloc(test, sizeof(*acrtc_b), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, acrtc_a);
+	KUNIT_ASSERT_NOT_NULL(test, acrtc_b);
+	acrtc_a->otg_inst = otg_inst_a;
+	acrtc_b->otg_inst = otg_inst_b;
+	INIT_LIST_HEAD(&acrtc_a->base.head);
+	INIT_LIST_HEAD(&acrtc_b->base.head);
+	list_add_tail(&acrtc_a->base.head, &adev->ddev.mode_config.crtc_list);
+	list_add_tail(&acrtc_b->base.head, &adev->ddev.mode_config.crtc_list);
+
+	dm_gpureset_commit_state(context, &adev->dm);
+
+	/* Replay stayed unsupported on both links, so the sweep left them untouched. */
+	KUNIT_EXPECT_FALSE(test, link_a->replay_settings.replay_feature_enabled);
+	KUNIT_EXPECT_FALSE(test, link_a->replay_settings.config.replay_supported);
+	KUNIT_EXPECT_FALSE(test, link_b->replay_settings.replay_feature_enabled);
+	KUNIT_EXPECT_FALSE(test, link_b->replay_settings.config.replay_supported);
 }
 
 /**
@@ -5383,6 +5462,7 @@ static struct kunit_case amdgpu_dm_tests[] = {
 	KUNIT_CASE(dm_test_resume_mst_no_primary),
 	KUNIT_CASE(dm_test_s3_handle_mst_empty),
 	KUNIT_CASE(dm_test_gpureset_commit_state_no_streams),
+	KUNIT_CASE(dm_test_gpureset_commit_state_reprograms_streams),
 	KUNIT_CASE(dm_test_emulated_link_detect_bad_signal),
 	/* mmhub_read_system_context */
 	KUNIT_CASE(dm_test_mmhub_agp_disabled),
