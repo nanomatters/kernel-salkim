@@ -1616,6 +1616,7 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
 	struct amdgpu_display_manager *dm = &adev->dm;
+	int i;
 
 	if (amdgpu_in_reset(adev)) {
 		enum dc_status res;
@@ -1627,8 +1628,15 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 
 		mutex_lock(&dm->dc_lock);
 
-		amdgpu_dm_ism_force_full_power(dm);
+		amdgpu_dm_ism_begin_reset(dm);
 		dc_allow_idle_optimizations(adev->dm.dc, false);
+
+		for (i = 0; i < dm->dc->current_state->stream_count; i++) {
+			amdgpu_dm_replay_set_event(dm, dm->dc->current_state->streams[i],
+						   true, replay_event_hw_programming, true);
+			amdgpu_dm_psr_set_event(dm, dm->dc->current_state->streams[i],
+						true, psr_event_hw_programming, true);
+		}
 
 		dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
 		if (!dm->cached_dc_state) {
@@ -1808,6 +1816,27 @@ STATIC_IFN_KUNIT void dm_gpureset_commit_state(struct dc_state *dc_state,
 					 &bundle->stream_update,
 					 bundle->surface_updates);
 	}
+
+	// clearing a link resets the replay/psr state, so we need to reprogram it after a reset
+	for (k = 0; k < dc_state->stream_count; k++) {
+		struct dc_stream_state *stream = dc_state->streams[k];
+		struct dc_stream_status *stream_status = dc_stream_get_status(stream);
+		struct amdgpu_crtc *acrtc;
+
+		if (!stream_status)
+			continue;
+
+		acrtc = amdgpu_dm_get_crtc_by_otg_inst(dm->adev, stream_status->primary_otg_inst);
+
+		if (!acrtc)
+			continue;
+
+		amdgpu_dm_link_setup_replay(stream, &acrtc->dm_irq_params.vrr_params);
+		mod_power_notify_mode_change(dm->power_module, stream, false);
+
+		amdgpu_dm_replay_set_event(dm, stream, false, replay_event_hw_programming, false);
+		amdgpu_dm_psr_set_event(dm, stream, false, psr_event_hw_programming, false);
+	}
 }
 EXPORT_IF_KUNIT(dm_gpureset_commit_state);
 
@@ -1982,6 +2011,7 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		dm->cached_dc_state = NULL;
 
 		amdgpu_dm_irq_resume_late(adev);
+		amdgpu_dm_ism_end_reset(dm);
 
 		mutex_unlock(&dm->dc_lock);
 
