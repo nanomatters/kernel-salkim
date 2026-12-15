@@ -1668,14 +1668,14 @@ void amdgpu_dm_plane_handle_cursor_update(struct drm_plane *plane,
 			mutex_lock(&adev->dm.dc_lock);
 			amdgpu_dm_ism_commit_event(
 				&amdgpu_crtc->ism,
-				DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+				DM_ISM_EVENT_BEGIN_UPDATE);
 
 			dc_stream_program_cursor_position(crtc_state->stream,
 						      &position);
 
 			amdgpu_dm_ism_commit_event(
 				&amdgpu_crtc->ism,
-				DM_ISM_EVENT_END_CURSOR_UPDATE);
+				DM_ISM_EVENT_END_UPDATE);
 			mutex_unlock(&adev->dm.dc_lock);
 		}
 		return;
@@ -1707,7 +1707,7 @@ void amdgpu_dm_plane_handle_cursor_update(struct drm_plane *plane,
 		mutex_lock(&adev->dm.dc_lock);
 		amdgpu_dm_ism_commit_event(
 			&amdgpu_crtc->ism,
-			DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+			DM_ISM_EVENT_BEGIN_UPDATE);
 
 		if (!dc_stream_program_cursor_attributes(crtc_state->stream,
 							 &attributes))
@@ -1719,7 +1719,7 @@ void amdgpu_dm_plane_handle_cursor_update(struct drm_plane *plane,
 
 		amdgpu_dm_ism_commit_event(
 			&amdgpu_crtc->ism,
-			DM_ISM_EVENT_END_CURSOR_UPDATE);
+			DM_ISM_EVENT_END_UPDATE);
 		mutex_unlock(&adev->dm.dc_lock);
 	}
 }

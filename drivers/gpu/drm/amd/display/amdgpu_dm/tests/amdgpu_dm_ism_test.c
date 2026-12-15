@@ -46,7 +46,7 @@ static void dm_test_ism_next_state_running_begin_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_FULL_POWER_RUNNING,
-			       DM_ISM_EVENT_BEGIN_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_BEGIN_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_FULL_POWER_BUSY);
 }
@@ -82,7 +82,7 @@ static void dm_test_ism_next_state_busy_end_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_FULL_POWER_BUSY,
-			       DM_ISM_EVENT_END_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_END_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_FULL_POWER_RUNNING);
 }
@@ -106,7 +106,7 @@ static void dm_test_ism_next_state_hyst_wait_begin_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_HYSTERESIS_WAITING,
-			       DM_ISM_EVENT_BEGIN_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_BEGIN_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_HYSTERESIS_BUSY);
 }
@@ -152,7 +152,7 @@ static void dm_test_ism_next_state_hyst_busy_end_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_HYSTERESIS_BUSY,
-			       DM_ISM_EVENT_END_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_END_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_HYSTERESIS_WAITING);
 }
@@ -176,7 +176,7 @@ static void dm_test_ism_next_state_opt_idle_begin_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_OPTIMIZED_IDLE,
-			       DM_ISM_EVENT_BEGIN_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_BEGIN_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_HYSTERESIS_BUSY);
 }
@@ -222,7 +222,7 @@ static void dm_test_ism_next_state_opt_idle_sso_cursor(struct kunit *test)
 	bool ok;
 
 	ok = dm_ism_next_state(DM_ISM_STATE_OPTIMIZED_IDLE_SSO,
-			       DM_ISM_EVENT_BEGIN_CURSOR_UPDATE, &next);
+			       DM_ISM_EVENT_BEGIN_UPDATE, &next);
 	KUNIT_EXPECT_TRUE(test, ok);
 	KUNIT_EXPECT_EQ(test, (int)next, (int)DM_ISM_STATE_HYSTERESIS_BUSY);
 }
@@ -918,7 +918,7 @@ static void dm_test_ism_commit_event_no_state(struct kunit *test)
 
 	guard(mutex)(&adev->dm.dc_lock);
 	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+				   DM_ISM_EVENT_BEGIN_UPDATE);
 
 	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
@@ -950,12 +950,12 @@ static void dm_test_ism_commit_event_cursor_transition(struct kunit *test)
 
 	guard(mutex)(&adev->dm.dc_lock);
 	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+				   DM_ISM_EVENT_BEGIN_UPDATE);
 	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 			(int)DM_ISM_STATE_FULL_POWER_BUSY);
 
 	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_END_CURSOR_UPDATE);
+				   DM_ISM_EVENT_END_UPDATE);
 	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
 
@@ -1123,7 +1123,7 @@ static void dm_test_ism_dispatch_hysteresis_schedule_and_cancel(struct kunit *te
 
 		/* Cursor update cancels the pending worker (prev-state arm). */
 		amdgpu_dm_ism_commit_event(&acrtc->ism,
-					   DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+					   DM_ISM_EVENT_BEGIN_UPDATE);
 		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 				(int)DM_ISM_STATE_HYSTERESIS_BUSY);
 	}
@@ -1420,7 +1420,7 @@ static void dm_test_ism_cursor_in_hysteresis_disallows_idle(struct kunit *test)
 		adev->dm.dc->idle_optimizations_allowed = true;
 
 		amdgpu_dm_ism_commit_event(&acrtc->ism,
-					   DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+					   DM_ISM_EVENT_BEGIN_UPDATE);
 		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 				(int)DM_ISM_STATE_HYSTERESIS_BUSY);
 		KUNIT_EXPECT_EQ(test, dm_ism_test_idle.calls, 1);
@@ -1428,7 +1428,7 @@ static void dm_test_ism_cursor_in_hysteresis_disallows_idle(struct kunit *test)
 		KUNIT_EXPECT_FALSE(test, adev->dm.dc->idle_optimizations_allowed);
 
 		amdgpu_dm_ism_commit_event(&acrtc->ism,
-					   DM_ISM_EVENT_END_CURSOR_UPDATE);
+					   DM_ISM_EVENT_END_UPDATE);
 		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 				(int)DM_ISM_STATE_HYSTERESIS_WAITING);
 		KUNIT_EXPECT_TRUE(test, delayed_work_pending(&acrtc->ism.delayed_work));
@@ -1468,11 +1468,11 @@ static void dm_test_ism_cursor_in_full_power_leaves_idle(struct kunit *test)
 
 	scoped_guard(mutex, &adev->dm.dc_lock) {
 		amdgpu_dm_ism_commit_event(&acrtc->ism,
-					   DM_ISM_EVENT_BEGIN_CURSOR_UPDATE);
+					   DM_ISM_EVENT_BEGIN_UPDATE);
 		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 				(int)DM_ISM_STATE_FULL_POWER_BUSY);
 		amdgpu_dm_ism_commit_event(&acrtc->ism,
-					   DM_ISM_EVENT_END_CURSOR_UPDATE);
+					   DM_ISM_EVENT_END_UPDATE);
 		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
 				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
 

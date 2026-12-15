@@ -45,12 +45,24 @@ enum amdgpu_dm_ism_state {
 	DM_ISM_NUM_STATES,
 };
 
+/**
+ * enum amdgpu_dm_ism_event - Events that trigger state transitions
+ *
+ * @DM_ISM_EVENT_IMMEDIATE: Synthetic event generated internally when delay is 0.
+ * @DM_ISM_EVENT_ENTER_IDLE_REQUESTED: Request to enter idle state
+ * @DM_ISM_EVENT_EXIT_IDLE_REQUESTED: Request to exit idle state
+ * @DM_ISM_EVENT_BEGIN_UPDATE: Begin DC update. Must be paired with @DM_ISM_EVENT_END_UPDATE under the same &dc_lock
+ * @DM_ISM_EVENT_END_UPDATE: End DC update. Must be paired with @DM_ISM_EVENT_BEGIN_UPDATE under the same &dc_lock
+ * @DM_ISM_EVENT_TIMER_ELAPSED: Timer elapsed event. Should only be used by the delayed work handler.
+ * @DM_ISM_EVENT_SSO_TIMER_ELAPSED: SSO timer elapsed event. Should only be used by the delayed work handler.
+ * @DM_ISM_NUM_EVENTS: Number of events
+ */
 enum amdgpu_dm_ism_event {
 	DM_ISM_EVENT_IMMEDIATE,
 	DM_ISM_EVENT_ENTER_IDLE_REQUESTED,
 	DM_ISM_EVENT_EXIT_IDLE_REQUESTED,
-	DM_ISM_EVENT_BEGIN_CURSOR_UPDATE,
-	DM_ISM_EVENT_END_CURSOR_UPDATE,
+	DM_ISM_EVENT_BEGIN_UPDATE,
+	DM_ISM_EVENT_END_UPDATE,
 	DM_ISM_EVENT_TIMER_ELAPSED,
 	DM_ISM_EVENT_SSO_TIMER_ELAPSED,
 	DM_ISM_NUM_EVENTS,
