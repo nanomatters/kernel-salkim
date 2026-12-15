@@ -55,7 +55,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_HYSTERESIS_WAITING;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_FULL_POWER_RUNNING,
-			 DM_ISM_EVENT_BEGIN_CURSOR_UPDATE):
+			 DM_ISM_EVENT_BEGIN_UPDATE):
 		*next_state = DM_ISM_STATE_FULL_POWER_BUSY;
 		break;
 
@@ -64,7 +64,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_HYSTERESIS_BUSY;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_FULL_POWER_BUSY,
-			 DM_ISM_EVENT_END_CURSOR_UPDATE):
+			 DM_ISM_EVENT_END_UPDATE):
 		*next_state = DM_ISM_STATE_FULL_POWER_RUNNING;
 		break;
 
@@ -73,7 +73,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_TIMER_ABORTED;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_HYSTERESIS_WAITING,
-			 DM_ISM_EVENT_BEGIN_CURSOR_UPDATE):
+			 DM_ISM_EVENT_BEGIN_UPDATE):
 		*next_state = DM_ISM_STATE_HYSTERESIS_BUSY;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_HYSTERESIS_WAITING,
@@ -90,7 +90,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_FULL_POWER_BUSY;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_HYSTERESIS_BUSY,
-			 DM_ISM_EVENT_END_CURSOR_UPDATE):
+			 DM_ISM_EVENT_END_UPDATE):
 		*next_state = DM_ISM_STATE_HYSTERESIS_WAITING;
 		break;
 
@@ -99,7 +99,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_FULL_POWER_RUNNING;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_OPTIMIZED_IDLE,
-			 DM_ISM_EVENT_BEGIN_CURSOR_UPDATE):
+			 DM_ISM_EVENT_BEGIN_UPDATE):
 		*next_state = DM_ISM_STATE_HYSTERESIS_BUSY;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_OPTIMIZED_IDLE,
@@ -114,7 +114,7 @@ bool dm_ism_next_state(enum amdgpu_dm_ism_state current_state,
 		*next_state = DM_ISM_STATE_FULL_POWER_RUNNING;
 		break;
 	case STATE_EVENT(DM_ISM_STATE_OPTIMIZED_IDLE_SSO,
-			 DM_ISM_EVENT_BEGIN_CURSOR_UPDATE):
+			 DM_ISM_EVENT_BEGIN_UPDATE):
 		*next_state = DM_ISM_STATE_HYSTERESIS_BUSY;
 		break;
 
@@ -458,8 +458,8 @@ static char *dm_ism_events_str[DM_ISM_NUM_EVENTS] = {
 	[DM_ISM_EVENT_IMMEDIATE] = "IMMEDIATE",
 	[DM_ISM_EVENT_ENTER_IDLE_REQUESTED] = "ENTER_IDLE_REQUESTED",
 	[DM_ISM_EVENT_EXIT_IDLE_REQUESTED] = "EXIT_IDLE_REQUESTED",
-	[DM_ISM_EVENT_BEGIN_CURSOR_UPDATE] = "BEGIN_CURSOR_UPDATE",
-	[DM_ISM_EVENT_END_CURSOR_UPDATE] = "END_CURSOR_UPDATE",
+	[DM_ISM_EVENT_BEGIN_UPDATE] = "BEGIN_UPDATE",
+	[DM_ISM_EVENT_END_UPDATE] = "END_UPDATE",
 	[DM_ISM_EVENT_TIMER_ELAPSED] = "TIMER_ELAPSED",
 	[DM_ISM_EVENT_SSO_TIMER_ELAPSED] = "SSO_TIMER_ELAPSED",
 };
