@@ -624,6 +624,54 @@ void amdgpu_dm_ism_force_full_power(struct amdgpu_display_manager *dm)
 }
 EXPORT_IF_KUNIT(amdgpu_dm_ism_force_full_power);
 
+void amdgpu_dm_ism_begin_reset(struct amdgpu_display_manager *dm)
+{
+	struct drm_crtc *crtc;
+	struct amdgpu_crtc *acrtc;
+
+	/*
+	 * Caller must hold dc_lock: commit_event() drives the FSM and
+	 * may touch dc state via dc_allow_idle_optimizations() etc.
+	 */
+	lockdep_assert_held(&dm->dc_lock);
+
+	drm_for_each_crtc(crtc, dm->ddev) {
+		acrtc = to_amdgpu_crtc(crtc);
+
+		/*
+		 * During reset, use BEGIN_UPDATE to force the FSM into
+		 * FULL_POWER_BUSY state. This allows ISM to return to its
+		 * previous state after reset is complete
+		 */
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_BEGIN_UPDATE);
+	}
+}
+EXPORT_IF_KUNIT(amdgpu_dm_ism_begin_reset);
+
+void amdgpu_dm_ism_end_reset(struct amdgpu_display_manager *dm)
+{
+	struct drm_crtc *crtc;
+	struct amdgpu_crtc *acrtc;
+
+	/*
+	 * Caller must hold dc_lock: commit_event() drives the FSM and
+	 * may touch dc state via dc_allow_idle_optimizations() etc.
+	 */
+	lockdep_assert_held(&dm->dc_lock);
+
+	drm_for_each_crtc(crtc, dm->ddev) {
+		acrtc = to_amdgpu_crtc(crtc);
+
+		/*
+		 * Use END_UPDATE to return the FSM to its previous state
+		 */
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_END_UPDATE);
+	}
+}
+EXPORT_IF_KUNIT(amdgpu_dm_ism_end_reset);
+
 /**
  * amdgpu_dm_ism_enable - enable the ISM
  *
