@@ -3437,6 +3437,7 @@ static void dm_test_gpureset_commit_state_no_streams(struct kunit *test)
 
 	KUNIT_ASSERT_NOT_NULL(test, context);
 	adev->dm.ddev = &adev->ddev;
+	adev->dm.adev = adev;
 
 	dm_gpureset_commit_state(context, &adev->dm);
 }

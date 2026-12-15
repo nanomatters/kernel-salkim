@@ -159,6 +159,8 @@ void amdgpu_dm_ism_commit_event(struct amdgpu_dm_ism *ism,
 				enum amdgpu_dm_ism_event event);
 void amdgpu_dm_ism_disable(struct amdgpu_display_manager *dm);
 void amdgpu_dm_ism_force_full_power(struct amdgpu_display_manager *dm);
+void amdgpu_dm_ism_begin_reset(struct amdgpu_display_manager *dm);
+void amdgpu_dm_ism_end_reset(struct amdgpu_display_manager *dm);
 void amdgpu_dm_ism_enable(struct amdgpu_display_manager *dm);
 
 #if IS_ENABLED(CONFIG_DRM_AMD_DC_KUNIT_TEST)
