@@ -3725,23 +3725,14 @@ static enum dp_link_encoding dm_mst_test_mst_encoding_format_128b132b(const stru
 }
 
 struct dm_mst_test_dsc_link_ctx {
-	struct drm_modeset_acquire_ctx acquire_ctx;
+	struct drm_crtc *crtc;
 	struct amdgpu_dm_connector *aconnector;
-	struct drm_dp_mst_topology_state *mst_state;
-	struct drm_atomic_commit *state;
+	fixed20_12 pbn_div;
+	u8 total_avail_slots;
 	struct dc_stream_state *stream;
 	struct drm_device *drm;
 	struct dc_state *dc_state;
 };
-
-static void dm_mst_test_dsc_link_drop_locks(void *data)
-{
-	struct dm_mst_test_dsc_link_ctx *ctx = data;
-
-	ctx->drm->mode_config.acquire_ctx = NULL;
-	drm_modeset_drop_locks(&ctx->acquire_ctx);
-	drm_modeset_acquire_fini(&ctx->acquire_ctx);
-}
 
 static void dm_mst_test_destroy_mst_mgr(void *data)
 {
@@ -3756,21 +3747,15 @@ static void dm_mst_test_destroy_mst_mgr(void *data)
  * state (the DRM MST helpers need private object locking), a real topology
  * manager, and one MST stream whose 1920x1080 timing does not fit
  * uncompressed. @total_avail_slots decides which compression pass succeeds.
- *
- * The context is KUnit allocated because the modeset locks are dropped from a
- * deferred action, long after the test body has returned.
  */
 static struct dm_mst_test_dsc_link_ctx *
 dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 {
 	struct dm_mst_test_dsc_link_ctx *ctx;
-	struct drm_connector_state *conn_state;
-	struct drm_crtc_state *crtc_state;
 	struct link_service *link_srv;
 	struct resource_pool *res_pool;
 	struct drm_dp_mst_port *port;
 	struct drm_plane *primary;
-	struct drm_crtc *crtc;
 	struct dc_sink *sink;
 	struct dc_link *link;
 	struct device *dev;
@@ -3789,8 +3774,8 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 
 	primary = drm_kunit_helper_create_primary_plane(test, ctx->drm, NULL, NULL, NULL, 0, NULL);
 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, primary);
-	crtc = drm_kunit_helper_create_crtc(test, ctx->drm, primary, NULL, NULL, NULL);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, crtc);
+	ctx->crtc = drm_kunit_helper_create_crtc(test, ctx->drm, primary, NULL, NULL, NULL);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->crtc);
 
 	ctx->aconnector = drmm_kzalloc(ctx->drm, sizeof(*ctx->aconnector), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, ctx->aconnector);
@@ -3808,36 +3793,12 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 			kunit_add_action_or_reset(test, dm_mst_test_destroy_mst_mgr,
 						  &ctx->aconnector->mst_mgr), 0);
 
-	drm_modeset_acquire_init(&ctx->acquire_ctx, 0);
-	ctx->drm->mode_config.acquire_ctx = &ctx->acquire_ctx;
-	KUNIT_ASSERT_EQ(test,
-			kunit_add_action_or_reset(test, dm_mst_test_dsc_link_drop_locks, ctx), 0);
-
-	/* Must be allocated prior to drm_kunit_helper_atomic_state_alloc to prevent
-	 * use-after-free on cleanup
-	 */
 	port = kunit_kzalloc(test, sizeof(*port), GFP_KERNEL);
 	KUNIT_ASSERT_NOT_NULL(test, port);
 
-	ctx->state = drm_kunit_helper_atomic_state_alloc(test, ctx->drm, &ctx->acquire_ctx);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->state);
-
-	crtc_state = drm_atomic_get_crtc_state(ctx->state, crtc);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, crtc_state);
-	crtc_state->enable = true;
-	crtc_state->active = true;
-	crtc_state->mode_changed = true;
-
-	conn_state = drm_atomic_get_connector_state(ctx->state, &ctx->aconnector->base);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, conn_state);
-	/* Takes the connector reference that the state teardown drops again. */
-	KUNIT_ASSERT_EQ(test, drm_atomic_set_crtc_for_connector(conn_state, crtc), 0);
-
-	ctx->mst_state = drm_atomic_get_mst_topology_state(ctx->state, &ctx->aconnector->mst_mgr);
-	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, ctx->mst_state);
 	/* One time slot per 10 PBN keeps the slot counts small and exact. */
-	ctx->mst_state->pbn_div.full = dfixed_const(10);
-	ctx->mst_state->total_avail_slots = total_avail_slots;
+	ctx->pbn_div.full = dfixed_const(10);
+	ctx->total_avail_slots = total_avail_slots;
 	/* Needed for the payload limit check; mst_primary stays NULL. */
 	ctx->aconnector->mst_mgr.mst_state = true;
 
@@ -3886,6 +3847,60 @@ dm_mst_test_alloc_dsc_link_ctx(struct kunit *test, int total_avail_slots)
 	return ctx;
 }
 
+static int dm_mst_test_compute_dsc_locked(struct dm_mst_test_dsc_link_ctx *ctx,
+					  struct drm_atomic_commit *state,
+					  struct dsc_mst_fairness_vars *vars)
+{
+	struct drm_dp_mst_topology_state *mst_state;
+	struct drm_connector_state *conn_state;
+	struct drm_crtc_state *crtc_state;
+	int ret;
+
+	crtc_state = drm_atomic_get_crtc_state(state, ctx->crtc);
+	if (IS_ERR(crtc_state))
+		return PTR_ERR(crtc_state);
+	crtc_state->enable = true;
+	crtc_state->active = true;
+	crtc_state->mode_changed = true;
+
+	conn_state = drm_atomic_get_connector_state(state, &ctx->aconnector->base);
+	if (IS_ERR(conn_state))
+		return PTR_ERR(conn_state);
+	ret = drm_atomic_set_crtc_for_connector(conn_state, ctx->crtc);
+	if (ret)
+		return ret;
+
+	mst_state = drm_atomic_get_mst_topology_state(state, &ctx->aconnector->mst_mgr);
+	if (IS_ERR(mst_state))
+		return PTR_ERR(mst_state);
+	mst_state->pbn_div = ctx->pbn_div;
+	mst_state->total_avail_slots = ctx->total_avail_slots;
+
+	return pre_compute_mst_dsc_configs_for_state(state, ctx->dc_state, vars);
+}
+
+static int dm_mst_test_compute_dsc_link(struct dm_mst_test_dsc_link_ctx *ctx,
+					struct dsc_mst_fairness_vars *vars)
+{
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	struct drm_atomic_commit *state;
+	int ret;
+
+	/* KUnit cleanup runs in a different task and cannot drop our locks. */
+	DRM_MODESET_LOCK_ALL_BEGIN(ctx->drm, acquire_ctx, 0, ret);
+	state = drm_atomic_commit_alloc(ctx->drm);
+	if (state) {
+		state->acquire_ctx = &acquire_ctx;
+		ret = dm_mst_test_compute_dsc_locked(ctx, state, vars);
+		drm_atomic_commit_put(state);
+	} else {
+		ret = -ENOMEM;
+	}
+	DRM_MODESET_LOCK_ALL_END(ctx->drm, acquire_ctx, ret);
+
+	return ret;
+}
+
 /**
  * dm_mst_test_dsc_link_fits_uncompressed - plenty of time slots means no DSC
  * @test: KUnit test context
@@ -3900,7 +3915,7 @@ static void dm_mst_test_dsc_link_fits_uncompressed(struct kunit *test)
 
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_FALSE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_EQ(test, (u32)ctx->stream->timing.flags.DSC, 0U);
 	KUNIT_EXPECT_PTR_EQ(test, vars[0].aconnector, ctx->aconnector);
@@ -3921,7 +3936,7 @@ static void dm_mst_test_dsc_link_enables_compression(struct kunit *test)
 
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 30);
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_GT(test, vars[0].bpp_x16, 0);
 	KUNIT_EXPECT_EQ(test, (u32)ctx->stream->timing.flags.DSC, 1U);
@@ -3941,7 +3956,7 @@ static void dm_mst_test_dsc_link_out_of_slots(struct kunit *test)
 
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 10);
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), -ENOSPC);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), -ENOSPC);
 }
 
 /**
@@ -3960,7 +3975,7 @@ static void dm_mst_test_dsc_link_forced_dsc(struct kunit *test)
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
 	ctx->aconnector->dsc_settings.dsc_force_enable = DSC_CLK_FORCE_ENABLE;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_FALSE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_EQ(test, (u32)ctx->stream->timing.flags.DSC, 0U);
 }
@@ -3980,7 +3995,7 @@ static void dm_mst_test_dsc_link_forced_dsc_stays_on(struct kunit *test)
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 30);
 	ctx->aconnector->dsc_settings.dsc_force_enable = DSC_CLK_FORCE_ENABLE;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
 }
 
@@ -3998,7 +4013,7 @@ static void dm_mst_test_dsc_link_bpp_overwrite(struct kunit *test)
 	ctx->aconnector->dsc_settings.dsc_num_slices_h = 2;
 	ctx->aconnector->dsc_settings.dsc_num_slices_v = 4;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_EQ(test, ctx->stream->timing.dsc_cfg.bits_per_pixel, 10 * 16);
 	KUNIT_EXPECT_EQ(test, (u32)ctx->stream->timing.dsc_cfg.num_slices_h, 2U);
 	KUNIT_EXPECT_EQ(test, (u32)ctx->stream->timing.dsc_cfg.num_slices_v, 4U);
@@ -4019,7 +4034,7 @@ static void dm_mst_test_dsc_link_compression_disabled(struct kunit *test)
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 30);
 	ctx->aconnector->dsc_settings.dsc_force_enable = DSC_CLK_FORCE_DISABLE;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), -ENOSPC);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), -ENOSPC);
 }
 
 /**
@@ -4037,9 +4052,9 @@ static void dm_mst_test_dsc_link_bpp_between_limits(struct kunit *test)
 
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 63);
 	/* Smaller slots leave the fair share below the full slack. */
-	ctx->mst_state->pbn_div.full = dfixed_const(4);
+	ctx->pbn_div.full = dfixed_const(4);
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_GT(test, vars[0].bpp_x16, 8 * 16);
 	KUNIT_EXPECT_LT(test, vars[0].bpp_x16, 16 * 16);
@@ -4062,10 +4077,10 @@ static void dm_mst_test_dsc_link_full_128b132b_link(struct kunit *test)
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
 	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
 		dm_mst_test_mst_encoding_format_128b132b;
-	ctx->mst_state->pbn_div.full = dfixed_const(3);
+	ctx->pbn_div.full = dfixed_const(3);
 	ctx->stream->timing.pix_clk_100hz = 1600000;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_EQ(test, vars[0].pbn, 191);
 	KUNIT_EXPECT_GE(test, vars[0].bpp_x16, 8 * 16);
@@ -4089,9 +4104,9 @@ static void dm_mst_test_dsc_link_fractional_pbn_div(struct kunit *test)
 	ctx = dm_mst_test_alloc_dsc_link_ctx(test, 64);
 	ctx->aconnector->dc_link->dc->link_srv->mst_decide_link_encoding_format =
 		dm_mst_test_mst_encoding_format_128b132b;
-	ctx->mst_state->pbn_div.full = dfixed_const(23) / 8;
+	ctx->pbn_div.full = dfixed_const(23) / 8;
 
-	KUNIT_EXPECT_EQ(test, pre_compute_mst_dsc_configs_for_state(ctx->state, ctx->dc_state, vars), 0);
+	KUNIT_EXPECT_EQ(test, dm_mst_test_compute_dsc_link(ctx, vars), 0);
 	KUNIT_EXPECT_TRUE(test, vars[0].dsc_enabled);
 	KUNIT_EXPECT_GT(test, vars[0].pbn, 178);
 	KUNIT_EXPECT_GT(test, vars[0].bpp_x16, 8 * 16);
