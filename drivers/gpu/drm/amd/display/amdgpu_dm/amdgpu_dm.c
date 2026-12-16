@@ -1859,7 +1859,7 @@ STATIC_IFN_KUNIT void dm_gpureset_commit_state(struct dc_state *dc_state,
 		struct dc_stream_status *stream_status = dc_stream_get_status(stream);
 		struct amdgpu_crtc *acrtc;
 
-		if (!stream_status)
+		if (!stream_status || stream_status->primary_otg_inst < 0)
 			continue;
 
 		acrtc = amdgpu_dm_get_crtc_by_otg_inst(dm->adev, stream_status->primary_otg_inst);
@@ -2041,9 +2041,12 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 		commit_params.streams = dc_state->streams;
 		commit_params.stream_count = dc_state->stream_count;
 		dc_exit_ips_for_hw_access(dm->dc);
-		WARN_ON(!dc_commit_streams(dm->dc, &commit_params));
-
-		dm_gpureset_commit_state(dm->cached_dc_state, dm);
+		if (dc_commit_streams(dm->dc, &commit_params) == DC_OK) {
+			dm_gpureset_commit_state(dm->cached_dc_state, dm);
+		} else {
+			drm_err(adev_to_drm(adev), "Failed to restore streams after GPU reset\n");
+			amdgpu_dm_ism_force_full_power(dm);
+		}
 
 		dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, true);
 

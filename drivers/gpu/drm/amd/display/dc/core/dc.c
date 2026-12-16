@@ -2643,8 +2643,10 @@ enum dc_status dc_commit_streams(struct dc *dc, struct dc_commit_streams_params 
 		res = commit_minimal_transition_state(dc, dc->current_state);
 
 	context = dc_state_create_current_copy(dc);
-	if (!context)
+	if (!context) {
+		res = DC_ERROR_UNEXPECTED;
 		goto context_alloc_fail;
+	}
 
 	context->power_source = params->power_source;
 
