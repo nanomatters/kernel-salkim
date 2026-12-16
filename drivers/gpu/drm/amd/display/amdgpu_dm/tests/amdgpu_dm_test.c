@@ -3453,9 +3453,8 @@ static void dm_test_gpureset_commit_state_no_streams(struct kunit *test)
  * streams confirm the whole dc_state->streams[] array is walked, not just
  * the first entry.
  *
- * A NULL power_module keeps mod_power_notify_mode_change() a safe early-false,
- * and bare links leave replay unsupported so link_setup_replay() returns
- * without touching coasting vtotals.
+ * Distinct minimum refresh rates exercise the OTG lookup for both links.
+ * A NULL power module avoids any hardware programming.
  *
  * The leading surface-update loop runs unconditionally for every stream in
  * dc_state, so the plane-update ops must be stubbed even though this test
@@ -3494,6 +3493,14 @@ static void dm_test_gpureset_commit_state_reprograms_streams(struct kunit *test)
 	stream_b = dm_kunit_alloc_stream(test, link_b);
 	stream_a->ctx = adev->dm.dc->ctx;
 	stream_b->ctx = adev->dm.dc->ctx;
+	link_a->replay_settings.config.replay_supported = true;
+	link_b->replay_settings.config.replay_supported = true;
+	link_a->replay_settings.config.replay_version = DC_VESA_PANEL_REPLAY;
+	link_b->replay_settings.config.replay_version = DC_VESA_PANEL_REPLAY;
+	stream_a->timing.h_total = 2200;
+	stream_a->timing.v_total = 1125;
+	stream_a->timing.pix_clk_100hz = 1485000;
+	stream_b->timing = stream_a->timing;
 
 	context->streams[0] = stream_a;
 	context->streams[1] = stream_b;
@@ -3507,6 +3514,8 @@ static void dm_test_gpureset_commit_state_reprograms_streams(struct kunit *test)
 	KUNIT_ASSERT_NOT_NULL(test, acrtc_b);
 	acrtc_a->otg_inst = otg_inst_a;
 	acrtc_b->otg_inst = otg_inst_b;
+	acrtc_a->dm_irq_params.vrr_params.min_refresh_in_uhz = 50000000;
+	acrtc_b->dm_irq_params.vrr_params.min_refresh_in_uhz = 30000000;
 	INIT_LIST_HEAD(&acrtc_a->base.head);
 	INIT_LIST_HEAD(&acrtc_b->base.head);
 	list_add_tail(&acrtc_a->base.head, &adev->ddev.mode_config.crtc_list);
@@ -3514,11 +3523,10 @@ static void dm_test_gpureset_commit_state_reprograms_streams(struct kunit *test)
 
 	dm_gpureset_commit_state(context, &adev->dm);
 
-	/* Replay stayed unsupported on both links, so the sweep left them untouched. */
-	KUNIT_EXPECT_FALSE(test, link_a->replay_settings.replay_feature_enabled);
-	KUNIT_EXPECT_FALSE(test, link_a->replay_settings.config.replay_supported);
-	KUNIT_EXPECT_FALSE(test, link_b->replay_settings.replay_feature_enabled);
-	KUNIT_EXPECT_FALSE(test, link_b->replay_settings.config.replay_supported);
+	KUNIT_EXPECT_EQ(test, link_a->replay_settings.coasting_vtotal_table[PR_COASTING_TYPE_STATIC],
+			1350U);
+	KUNIT_EXPECT_EQ(test, link_b->replay_settings.coasting_vtotal_table[PR_COASTING_TYPE_STATIC],
+			2250U);
 }
 
 /**
