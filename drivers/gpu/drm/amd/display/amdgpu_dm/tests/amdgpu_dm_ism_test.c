@@ -916,12 +916,13 @@ static void dm_test_ism_commit_event_no_state(struct kunit *test)
 	amdgpu_dm_ism_init(&acrtc->ism, &config);
 	acrtc->base.state = NULL;
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_BEGIN_UPDATE);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_BEGIN_UPDATE);
 
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
@@ -948,16 +949,17 @@ static void dm_test_ism_commit_event_cursor_transition(struct kunit *test)
 	amdgpu_dm_ism_init(&acrtc->ism, &config);
 	acrtc->base.state = &dm_state->base;
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_BEGIN_UPDATE);
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_BUSY);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_BEGIN_UPDATE);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_BUSY);
 
-	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_END_UPDATE);
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_END_UPDATE);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
@@ -982,12 +984,13 @@ static void dm_test_ism_commit_event_invalid_event(struct kunit *test)
 	amdgpu_dm_ism_init(&acrtc->ism, &config);
 	acrtc->base.state = &dm_state->base;
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_commit_event(&acrtc->ism,
-				   DM_ISM_EVENT_EXIT_IDLE_REQUESTED);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_commit_event(&acrtc->ism,
+					   DM_ISM_EVENT_EXIT_IDLE_REQUESTED);
 
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
@@ -1015,11 +1018,12 @@ static void dm_test_ism_force_full_power(struct kunit *test)
 	acrtc->base.state = &dm_state->base;
 	register_test_acrtc(adev, acrtc);
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_force_full_power(&adev->dm);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_force_full_power(&adev->dm);
 
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
@@ -1045,11 +1049,12 @@ static void dm_test_ism_begin_reset(struct kunit *test)
 	acrtc->base.state = &dm_state->base;
 	register_test_acrtc(adev, acrtc);
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_begin_reset(&adev->dm);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_begin_reset(&adev->dm);
 
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_BUSY);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_BUSY);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
@@ -1076,12 +1081,13 @@ static void dm_test_ism_end_reset(struct kunit *test)
 	acrtc->base.state = &dm_state->base;
 	register_test_acrtc(adev, acrtc);
 
-	guard(mutex)(&adev->dm.dc_lock);
-	amdgpu_dm_ism_begin_reset(&adev->dm);
-	amdgpu_dm_ism_end_reset(&adev->dm);
+	scoped_guard(mutex, &adev->dm.dc_lock) {
+		amdgpu_dm_ism_begin_reset(&adev->dm);
+		amdgpu_dm_ism_end_reset(&adev->dm);
 
-	KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
-			(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+		KUNIT_EXPECT_EQ(test, (int)acrtc->ism.current_state,
+				(int)DM_ISM_STATE_FULL_POWER_RUNNING);
+	}
 
 	amdgpu_dm_ism_flush(&acrtc->ism);
 }
