@@ -1616,10 +1616,12 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 {
 	struct amdgpu_device *adev = ip_block->adev;
 	struct amdgpu_display_manager *dm = &adev->dm;
-	int i;
 
 	if (amdgpu_in_reset(adev)) {
+		unsigned long replay_mask = 0, psr_mask = 0;
+		struct dc_state *state;
 		enum dc_status res;
+		int i, ret;
 
 		/* Quiesce ISM workers before taking dc_lock (workers take
 		 * dc_lock themselves; syncing under it would deadlock).
@@ -1632,18 +1634,36 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		dc_allow_idle_optimizations(adev->dm.dc, false);
 
 		for (i = 0; i < dm->dc->current_state->stream_count; i++) {
-			amdgpu_dm_replay_set_event(dm, dm->dc->current_state->streams[i],
-						   true, replay_event_hw_programming, true);
-			amdgpu_dm_psr_set_event(dm, dm->dc->current_state->streams[i],
-						true, psr_event_hw_programming, true);
+			struct dc_stream_state *stream = dm->dc->current_state->streams[i];
+			struct dc_link *link = stream ? stream->link : NULL;
+			unsigned int events;
+
+			if (!link)
+				continue;
+
+			/* Only undo programming events added by this reset. */
+			if (link->replay_settings.replay_feature_enabled &&
+			    mod_power_get_replay_event(dm->power_module, stream, &events) &&
+			    !(events & replay_event_hw_programming)) {
+				replay_mask |= BIT(i);
+				mod_power_set_replay_event(dm->power_module, stream, true,
+							   replay_event_hw_programming, true);
+			}
+			if (link->psr_settings.psr_feature_enabled &&
+			    mod_power_get_psr_event(dm->power_module, stream, &events) &&
+			    !(events & psr_event_hw_programming)) {
+				psr_mask |= BIT(i);
+				mod_power_set_psr_event(dm->power_module, stream, true,
+							psr_event_hw_programming, true);
+			}
 		}
 
 		dm->cached_dc_state = dc_state_create_copy(dm->dc->current_state);
 		if (!dm->cached_dc_state) {
 			drm_err(adev_to_drm(adev),
 				"Failed to allocate cached DC state during suspend\n");
-			mutex_unlock(&dm->dc_lock);
-			return -ENOMEM;
+			ret = -ENOMEM;
+			goto abort_reset;
 		}
 
 		dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, false);
@@ -1651,10 +1671,9 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		res = amdgpu_dm_commit_zero_streams(dm->dc);
 		if (res != DC_OK) {
 			drm_err(adev_to_drm(adev), "Failed to commit zero streams: %d\n", res);
-			dc_state_release(dm->cached_dc_state);
-			dm->cached_dc_state = NULL;
-			mutex_unlock(&dm->dc_lock);
-			return -EINVAL;
+			dm_gpureset_toggle_interrupts(adev, dm->cached_dc_state, true);
+			ret = -EINVAL;
+			goto abort_reset;
 		}
 
 		amdgpu_dm_irq_suspend(adev);
@@ -1662,6 +1681,23 @@ static int dm_suspend(struct amdgpu_ip_block *ip_block)
 		amdgpu_dm_hpd_rx_irq_work_suspend(dm);
 
 		return 0;
+
+abort_reset:
+		state = dm->cached_dc_state ?: dm->dc->current_state;
+		for (i = 0; i < state->stream_count; i++) {
+			if (replay_mask & BIT(i))
+				amdgpu_dm_replay_set_event(dm, state->streams[i], false,
+							   replay_event_hw_programming, false);
+			if (psr_mask & BIT(i))
+				amdgpu_dm_psr_set_event(dm, state->streams[i], false,
+							psr_event_hw_programming, false);
+		}
+		dc_state_release(dm->cached_dc_state);
+		dm->cached_dc_state = NULL;
+		amdgpu_dm_ism_enable(dm);
+		amdgpu_dm_ism_end_reset(dm);
+		mutex_unlock(&dm->dc_lock);
+		return ret;
 	}
 
 	if (!adev->dm.cached_state) {
@@ -1974,6 +2010,10 @@ static int dm_resume(struct amdgpu_ip_block *ip_block)
 			drm_err(adev_to_drm(adev), "DMUB interface failed to initialize: status=%d\n", r);
 			dc_state_release(dm->cached_dc_state);
 			dm->cached_dc_state = NULL;
+			/* Do not rearm the idle timer with DMUB unavailable. */
+			amdgpu_dm_ism_force_full_power(dm);
+			amdgpu_dm_ism_end_reset(dm);
+			amdgpu_dm_ism_enable(dm);
 			mutex_unlock(&dm->dc_lock);
 			return r;
 		}
