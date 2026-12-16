@@ -357,6 +357,7 @@ MODE_HARNESS = r'''
 #include <stdint.h>
 #include <string.h>
 typedef uint64_t u64;
+#define U32_MAX UINT32_MAX
 enum { VRR_STATE_ACTIVE_FIXED, VRR_STATE_ACTIVE_VARIABLE, VRR_STATE_INACTIVE, VRR_STATE_UNSUPPORTED };
 #define DRM_MODE_CONNECTOR_WRITEBACK 1
 struct drm_display_mode { int rate; };
@@ -372,7 +373,7 @@ struct dc_stream_state {
 };
 struct mod_freesync_config {
     int state;
-    u64 min_refresh_in_uhz, max_refresh_in_uhz, fixed_refresh_in_uhz;
+    uint32_t min_refresh_in_uhz, max_refresh_in_uhz, fixed_refresh_in_uhz;
     bool vsif_supported, btr;
 };
 struct dm_crtc_state {
@@ -425,6 +426,12 @@ int main(void)
     amdgpu_dm_get_freesync_config_for_crtc(&crtc, &con);
     assert(crtc.vrr_supported && crtc.freesync_config.max_refresh_in_uhz == 120000000);
     assert(stream.allow_freesync);
+    c.max_vfreq = 4095;
+    amdgpu_dm_get_freesync_config_for_crtc(&crtc, &con);
+    assert(crtc.vrr_supported && crtc.freesync_config.max_refresh_in_uhz == 4095000000U);
+    c.max_vfreq = 4295;
+    amdgpu_dm_get_freesync_config_for_crtc(&crtc, &con);
+    assert(crtc.vrr_supported && crtc.freesync_config.max_refresh_in_uhz == U32_MAX);
     return 0;
 }
 '''
