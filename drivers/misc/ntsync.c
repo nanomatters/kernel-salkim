@@ -361,6 +361,14 @@ static void try_wake_all_obj(struct ntsync_device *dev, struct ntsync_obj *obj)
 		try_wake_all(dev, entry->q, obj);
 }
 
+static void wake_any_waiter(struct ntsync_q_entry *entry)
+{
+	struct task_struct *task = entry->q->task;
+
+	if (task != current)
+		wake_up_process(task);
+}
+
 static void try_wake_any_sem(struct ntsync_obj *sem)
 {
 	struct ntsync_q_entry *entry;
@@ -377,7 +385,7 @@ static void try_wake_any_sem(struct ntsync_obj *sem)
 
 		if (atomic_try_cmpxchg(&q->signaled, &signaled, entry->index)) {
 			sem->u.sem.count--;
-			wake_up_process(q->task);
+			wake_any_waiter(entry);
 		}
 	}
 }
@@ -404,7 +412,7 @@ static void try_wake_any_mutex(struct ntsync_obj *mutex)
 			mutex->u.mutex.ownerdead = false;
 			mutex->u.mutex.count++;
 			mutex->u.mutex.owner = q->owner;
-			wake_up_process(q->task);
+			wake_any_waiter(entry);
 		}
 	}
 }
@@ -426,7 +434,7 @@ static void try_wake_any_event(struct ntsync_obj *event)
 		if (atomic_try_cmpxchg(&q->signaled, &signaled, entry->index)) {
 			if (!event->u.event.manual)
 				event->u.event.signaled = false;
-			wake_up_process(q->task);
+			wake_any_waiter(entry);
 		}
 	}
 }
@@ -446,7 +454,7 @@ static void try_wake_any_iocp(struct ntsync_obj *iocp)
 			break;
 
 		if (atomic_try_cmpxchg(&q->signaled, &signaled, entry->index))
-			wake_up_process(q->task);
+			wake_any_waiter(entry);
 	}
 }
 
@@ -1938,13 +1946,40 @@ static void try_wake_any_obj(struct ntsync_obj *obj)
 	}
 }
 
+static void ntsync_queue_multiple(struct ntsync_device *dev, struct ntsync_q *q,
+				  __u32 total_count)
+{
+	bool all;
+	__u32 i;
+
+	for (i = 0; i < total_count; i++) {
+		struct ntsync_q_entry *entry = &q->entries[i];
+		struct ntsync_obj *obj = entry->obj;
+
+		all = ntsync_lock_obj(dev, obj);
+		list_add_tail(&entry->node, &obj->any_waiters);
+		ntsync_unlock_obj(dev, obj, all);
+	}
+
+	/* Normal objects take precedence over the alert, which is last. */
+	for (i = 0; i < total_count; i++) {
+		struct ntsync_obj *obj = q->entries[i].obj;
+
+		if (atomic_read(&q->signaled) != -1)
+			break;
+
+		all = ntsync_lock_obj(dev, obj);
+		try_wake_any_obj(obj);
+		ntsync_unlock_obj(dev, obj, all);
+	}
+}
+
 static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
 {
 	struct ntsync_wait_args args;
 	__u32 i, total_count;
 	struct ntsync_q *q;
 	int signaled;
-	bool all;
 	int ret;
 
 	if (copy_from_user(&args, argp, sizeof(args)))
@@ -1958,37 +1993,26 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
 	if (args.alert)
 		total_count++;
 
-	/* queue ourselves */
-
-	for (i = 0; i < total_count; i++) {
-		struct ntsync_q_entry *entry = &q->entries[i];
+	if (total_count == 1) {
+		struct ntsync_q_entry *entry = &q->entries[0];
 		struct ntsync_obj *obj = entry->obj;
+		bool all = ntsync_lock_obj(dev, obj);
 
-		all = ntsync_lock_obj(dev, obj);
+		/* Keep older waiters first, even if the object is already signaled. */
 		list_add_tail(&entry->node, &obj->any_waiters);
-		ntsync_unlock_obj(dev, obj, all);
-	}
-
-	/*
-	 * Check if we are already signaled.
-	 *
-	 * Note that the API requires that normal objects are checked before
-	 * the alert event. Hence we queue the alert event last, and check
-	 * objects in order.
-	 */
-
-	for (i = 0; i < total_count; i++) {
-		struct ntsync_obj *obj = q->entries[i].obj;
-
-		if (atomic_read(&q->signaled) != -1)
-			break;
-
-		all = ntsync_lock_obj(dev, obj);
 		try_wake_any_obj(obj);
+		signaled = atomic_read(&q->signaled);
+		if (signaled != -1)
+			list_del(&entry->node);
 		ntsync_unlock_obj(dev, obj, all);
-	}
 
-	/* sleep */
+		if (signaled != -1) {
+			put_obj(obj);
+			goto done;
+		}
+	} else {
+		ntsync_queue_multiple(dev, q, total_count);
+	}
 
 	ret = ntsync_schedule(q, &args);
 
@@ -1997,8 +2021,8 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
 	for (i = 0; i < total_count; i++) {
 		struct ntsync_q_entry *entry = &q->entries[i];
 		struct ntsync_obj *obj = entry->obj;
+		bool all = ntsync_lock_obj(dev, obj);
 
-		all = ntsync_lock_obj(dev, obj);
 		list_del(&entry->node);
 		ntsync_unlock_obj(dev, obj, all);
 
@@ -2006,6 +2030,7 @@ static int ntsync_wait_any(struct ntsync_device *dev, void __user *argp)
 	}
 
 	signaled = atomic_read(&q->signaled);
+done:
 	if (signaled != -1) {
 		struct ntsync_wait_args __user *user_args = argp;
 
